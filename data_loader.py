@@ -194,6 +194,81 @@ def load_and_clean_data(
     return prices_clean, returns_clean
 
 
+def load_benchmark(
+    benchmark_ticker: str = '^GSPC',
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    years_history: int = 10
+) -> Tuple[pd.DataFrame, pd.DataFrame]:
+    """
+    Load benchmark data (default: S&P500).
+
+    Args:
+        benchmark_ticker: Ticker symbol for benchmark (default: ^GSPC for S&P500)
+        start_date: Start date string (YYYY-MM-DD)
+        end_date: End date string (YYYY-MM-DD)
+        years_history: Number of years of historical data
+
+    Returns:
+        Tuple of (prices DataFrame, returns DataFrame)
+    """
+    print(f"Loading benchmark data ({benchmark_ticker})...")
+    prices = download_data([benchmark_ticker], start_date=start_date,
+                          end_date=end_date, years_history=years_history)
+
+    # Handle MultiIndex columns from yfinance
+    if isinstance(prices.columns, pd.MultiIndex):
+        prices.columns = prices.columns.get_level_values(0)
+
+    prices = remove_missing_data(prices)
+    returns = calculate_returns(prices)
+    returns = remove_outliers(returns)
+
+    # Rename column for clarity
+    if benchmark_ticker in prices.columns:
+        prices = prices.rename(columns={benchmark_ticker: 'SP500'})
+        returns = returns.rename(columns={benchmark_ticker: 'SP500'})
+    elif len(prices.columns) == 1:
+        prices.columns = ['SP500']
+        returns.columns = ['SP500']
+
+    return prices, returns
+
+
+def align_data_with_benchmark(
+    prices: pd.DataFrame,
+    returns: pd.DataFrame,
+    benchmark_prices: pd.DataFrame,
+    benchmark_returns: pd.DataFrame
+) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """
+    Align asset data with benchmark data on common dates.
+
+    Args:
+        prices: Asset prices DataFrame
+        returns: Asset returns DataFrame
+        benchmark_prices: Benchmark prices DataFrame
+        benchmark_returns: Benchmark returns DataFrame
+
+    Returns:
+        Tuple of aligned (prices, returns, benchmark_prices, benchmark_returns)
+    """
+    # Find common dates
+    common_dates = prices.index.intersection(benchmark_prices.index)
+
+    prices_aligned = prices.loc[common_dates]
+    benchmark_prices_aligned = benchmark_prices.loc[common_dates]
+
+    # For returns, we need dates that exist in both
+    common_return_dates = returns.index.intersection(benchmark_returns.index)
+    returns_aligned = returns.loc[common_return_dates]
+    benchmark_returns_aligned = benchmark_returns.loc[common_return_dates]
+
+    print(f"Aligned data: {len(common_return_dates)} common trading days")
+
+    return prices_aligned, returns_aligned, benchmark_prices_aligned, benchmark_returns_aligned
+
+
 if __name__ == "__main__":
     # Test the data loader
     tickers = [

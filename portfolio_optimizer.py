@@ -323,6 +323,116 @@ def calculate_backtest_metrics(backtest_results: pd.DataFrame, trading_days: int
     }
 
 
+def backtest_individual_stocks(
+    returns: pd.DataFrame,
+    initial_value: float = 100.0
+) -> Dict[str, pd.DataFrame]:
+    """
+    Backtest each stock individually.
+
+    Args:
+        returns: DataFrame of daily returns
+        initial_value: Initial investment value per stock
+
+    Returns:
+        Dictionary mapping ticker to performance DataFrame
+    """
+    individual_backtests = {}
+
+    for ticker in returns.columns:
+        stock_returns = returns[ticker]
+        cumulative_returns = (1 + stock_returns).cumprod()
+        portfolio_value = initial_value * cumulative_returns
+
+        rolling_max = portfolio_value.cummax()
+        drawdown = (portfolio_value - rolling_max) / rolling_max
+
+        individual_backtests[ticker] = pd.DataFrame({
+            'daily_return': stock_returns,
+            'cumulative_return': cumulative_returns - 1,
+            'portfolio_value': portfolio_value,
+            'drawdown': drawdown
+        })
+
+    return individual_backtests
+
+
+def compare_to_benchmark(
+    portfolio_backtest: pd.DataFrame,
+    benchmark_returns: pd.DataFrame,
+    initial_value: float = 100.0
+) -> Dict:
+    """
+    Compare portfolio performance to benchmark.
+
+    Args:
+        portfolio_backtest: Portfolio backtest results DataFrame
+        benchmark_returns: Benchmark returns DataFrame
+        initial_value: Initial portfolio value
+
+    Returns:
+        Dictionary with comparison metrics and data
+    """
+    # Align dates
+    common_dates = portfolio_backtest.index.intersection(benchmark_returns.index)
+    portfolio_aligned = portfolio_backtest.loc[common_dates]
+    benchmark_aligned = benchmark_returns.loc[common_dates]
+
+    # Calculate benchmark cumulative performance
+    if 'SP500' in benchmark_aligned.columns:
+        bench_ret = benchmark_aligned['SP500']
+    else:
+        bench_ret = benchmark_aligned.iloc[:, 0]
+
+    benchmark_cumulative = (1 + bench_ret).cumprod()
+    benchmark_value = initial_value * benchmark_cumulative
+
+    # Calculate tracking error
+    portfolio_daily = portfolio_aligned['daily_return']
+    excess_returns = portfolio_daily - bench_ret
+    tracking_error = excess_returns.std() * np.sqrt(252)
+
+    # Information ratio
+    mean_excess = excess_returns.mean() * 252
+    information_ratio = mean_excess / tracking_error if tracking_error > 0 else 0
+
+    # Alpha and Beta (simple regression)
+    bench_mean = bench_ret.mean()
+    port_mean = portfolio_daily.mean()
+    covariance = ((portfolio_daily - port_mean) * (bench_ret - bench_mean)).mean()
+    bench_variance = ((bench_ret - bench_mean) ** 2).mean()
+    beta = covariance / bench_variance if bench_variance > 0 else 1
+
+    # Daily risk-free rate (assuming 0 for simplicity)
+    alpha = (port_mean - beta * bench_mean) * 252
+
+    # Final returns comparison
+    portfolio_final_return = portfolio_aligned['cumulative_return'].iloc[-1]
+    benchmark_final_return = benchmark_cumulative.iloc[-1] - 1
+
+    # Outperformance
+    outperformance = portfolio_final_return - benchmark_final_return
+
+    return {
+        'comparison_data': {
+            'dates': [str(d.date()) if hasattr(d, 'date') else str(d) for d in common_dates],
+            'portfolio_values': portfolio_aligned['portfolio_value'].tolist(),
+            'benchmark_values': benchmark_value.tolist(),
+            'portfolio_cumulative_returns': portfolio_aligned['cumulative_return'].tolist(),
+            'benchmark_cumulative_returns': (benchmark_cumulative - 1).tolist()
+        },
+        'metrics': {
+            'portfolio_total_return': float(portfolio_final_return),
+            'benchmark_total_return': float(benchmark_final_return),
+            'outperformance': float(outperformance),
+            'alpha': float(alpha),
+            'beta': float(beta),
+            'tracking_error': float(tracking_error),
+            'information_ratio': float(information_ratio)
+        }
+    }
+
+
 if __name__ == "__main__":
     # Test the portfolio optimizer
     from data_loader import load_and_clean_data

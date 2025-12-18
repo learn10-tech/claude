@@ -340,6 +340,63 @@ def generate_stress_scenario_summary(
     }
 
 
+def calculate_individual_stock_stress(
+    simulation_results: Dict,
+    initial_value: float = 100.0
+) -> Dict:
+    """
+    Calculate stress test results for individual stocks.
+
+    Args:
+        simulation_results: Results from simulate_stress_scenario
+        initial_value: Initial investment value per stock
+
+    Returns:
+        Dictionary with individual stock simulation results
+    """
+    simulations = simulation_results['simulations']
+    dates = simulation_results['dates']
+    n_simulations = simulation_results['n_simulations']
+
+    individual_results = {}
+
+    for asset, paths in simulations.items():
+        # Normalize to initial value
+        initial_prices = paths[0, :]
+        normalized_paths = paths / initial_prices * initial_value
+
+        # Calculate statistics across simulations
+        mean_values = np.mean(normalized_paths, axis=1)
+        median_values = np.median(normalized_paths, axis=1)
+        percentile_5 = np.percentile(normalized_paths, 5, axis=1)
+        percentile_95 = np.percentile(normalized_paths, 95, axis=1)
+
+        # Final returns
+        final_values = normalized_paths[-1, :]
+        final_returns = (final_values - initial_value) / initial_value
+
+        individual_results[asset] = {
+            'mean_path': mean_values.tolist(),
+            'median_path': median_values.tolist(),
+            'percentile_5': percentile_5.tolist(),
+            'percentile_95': percentile_95.tolist(),
+            'final_returns': {
+                'mean': float(np.mean(final_returns)),
+                'median': float(np.median(final_returns)),
+                'std': float(np.std(final_returns)),
+                'min': float(np.min(final_returns)),
+                'max': float(np.max(final_returns)),
+                'var_95': float(np.percentile(final_returns, 5)),
+                'prob_loss': float(np.mean(final_returns < 0))
+            }
+        }
+
+    return {
+        'dates': [str(d.date()) if hasattr(d, 'date') else str(d) for d in dates],
+        'individual_stocks': individual_results
+    }
+
+
 if __name__ == "__main__":
     # Test the scenario model
     from data_loader import load_and_clean_data
