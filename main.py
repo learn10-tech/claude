@@ -1,0 +1,240 @@
+"""
+Main execution module for portfolio optimization with stress testing.
+Runs the complete pipeline and generates JSON output.
+"""
+
+import json
+import numpy as np
+from datetime import datetime
+from typing import Dict, List, Optional
+
+from data_loader import load_and_clean_data
+from portfolio_optimizer import (
+    optimize_portfolio,
+    backtest_portfolio,
+    calculate_backtest_metrics
+)
+from scenario_model import (
+    StressScenarioConfig,
+    get_default_thai_assets,
+    simulate_stress_scenario,
+    calculate_portfolio_stress_returns,
+    generate_stress_scenario_summary
+)
+
+
+def run_portfolio_optimization(
+    tickers: List[str],
+    years_history: int = 10,
+    stress_config: Optional[StressScenarioConfig] = None,
+    output_file: str = "portfolio_results.json"
+) -> Dict:
+    """
+    Run the complete portfolio optimization and stress testing pipeline.
+
+    Args:
+        tickers: List of ticker symbols
+        years_history: Number of years of historical data
+        stress_config: Stress scenario configuration (uses default if None)
+        output_file: Path to save JSON output
+
+    Returns:
+        Dictionary with all results
+    """
+    print("=" * 60)
+    print("PORTFOLIO OPTIMIZATION WITH STRESS TESTING")
+    print("=" * 60)
+
+    # Step 1: Load and clean data
+    print("\n[1/4] Loading and cleaning data...")
+    prices, returns = load_and_clean_data(tickers, years_history=years_history)
+
+    # Step 2: Optimize portfolio
+    print("\n[2/4] Running portfolio optimization...")
+    opt_result = optimize_portfolio(returns, objective='max_sharpe')
+
+    print(f"\nOptimal Portfolio (Max Sharpe Ratio):")
+    print(f"  Expected Annual Return: {opt_result['expected_return']:.2%}")
+    print(f"  Annual Volatility: {opt_result['volatility']:.2%}")
+    print(f"  Sharpe Ratio: {opt_result['sharpe_ratio']:.2f}")
+
+    print("\n  Top Holdings:")
+    sorted_weights = sorted(opt_result['weights'].items(), key=lambda x: -x[1])
+    for asset, weight in sorted_weights[:10]:
+        if weight > 0.001:
+            print(f"    {asset}: {weight:.2%}")
+
+    # Step 3: Backtest portfolio
+    print("\n[3/4] Running historical backtest...")
+    backtest_results = backtest_portfolio(returns, opt_result['weights'])
+    backtest_metrics = calculate_backtest_metrics(backtest_results)
+
+    print(f"\nBacktest Performance:")
+    print(f"  Total Return: {backtest_metrics['total_return']:.2%}")
+    print(f"  Annualized Return: {backtest_metrics['annualized_return']:.2%}")
+    print(f"  Annualized Volatility: {backtest_metrics['annualized_volatility']:.2%}")
+    print(f"  Sharpe Ratio: {backtest_metrics['sharpe_ratio']:.2f}")
+    print(f"  Max Drawdown: {backtest_metrics['max_drawdown']:.2%}")
+
+    # Step 4: Run stress scenario
+    print("\n[4/4] Running stress scenario simulation...")
+
+    if stress_config is None:
+        stress_config = StressScenarioConfig(
+            name="Trump Tariffs Stress Scenario",
+            duration_days=252,  # 1 year forward
+            affected_assets=[a for a in get_default_thai_assets() if a in returns.columns],
+            expected_drop_pct=0.10,
+            drop_std_pct=0.02,
+            volatility_increase_pct=0.10,
+            n_simulations=1000,
+            random_seed=42
+        )
+
+    sim_results = simulate_stress_scenario(returns, prices, stress_config)
+    portfolio_stress = calculate_portfolio_stress_returns(
+        sim_results,
+        opt_result['weights']
+    )
+    stress_summary = generate_stress_scenario_summary(portfolio_stress, stress_config)
+
+    print(f"\nStress Scenario: {stress_config.name}")
+    print(f"  Affected Assets: {len(stress_config.affected_assets)} assets")
+    print(f"  Expected Drop: {stress_config.expected_drop_pct:.1%} ± {stress_config.drop_std_pct:.1%}")
+    print(f"  Volatility Increase: {stress_config.volatility_increase_pct:.1%}")
+    print(f"\n  Stress Test Results:")
+    print(f"    Mean Return: {stress_summary['return_statistics']['mean_final_return']:.2%}")
+    print(f"    Median Return: {stress_summary['return_statistics']['median_final_return']:.2%}")
+    print(f"    VaR (95%): {stress_summary['return_statistics']['var_95']:.2%}")
+    print(f"    CVaR (95%): {stress_summary['return_statistics']['cvar_95']:.2%}")
+    print(f"    Probability of Loss: {stress_summary['return_statistics']['prob_loss']:.1%}")
+    print(f"    Probability of >10% Loss: {stress_summary['return_statistics']['prob_loss_10pct']:.1%}")
+
+    # Prepare backtest returns data (daily)
+    backtest_returns_data = {
+        'dates': [str(d.date()) if hasattr(d, 'date') else str(d) for d in backtest_results.index],
+        'daily_returns': backtest_results['daily_return'].tolist(),
+        'cumulative_returns': backtest_results['cumulative_return'].tolist(),
+        'portfolio_values': backtest_results['portfolio_value'].tolist()
+    }
+
+    # Prepare stress simulation returns data
+    stress_returns_data = {
+        'dates': [str(d.date()) if hasattr(d, 'date') else str(d) for d in portfolio_stress['dates']],
+        'mean_path': portfolio_stress['mean_path'].tolist(),
+        'median_path': portfolio_stress['median_path'].tolist(),
+        'percentile_5': portfolio_stress['percentile_5'].tolist(),
+        'percentile_95': portfolio_stress['percentile_95'].tolist(),
+        'final_returns_distribution': {
+            'mean': float(np.mean(portfolio_stress['final_returns'])),
+            'std': float(np.std(portfolio_stress['final_returns'])),
+            'min': float(np.min(portfolio_stress['final_returns'])),
+            'max': float(np.max(portfolio_stress['final_returns'])),
+            'percentiles': {
+                'p1': float(np.percentile(portfolio_stress['final_returns'], 1)),
+                'p5': float(np.percentile(portfolio_stress['final_returns'], 5)),
+                'p10': float(np.percentile(portfolio_stress['final_returns'], 10)),
+                'p25': float(np.percentile(portfolio_stress['final_returns'], 25)),
+                'p50': float(np.percentile(portfolio_stress['final_returns'], 50)),
+                'p75': float(np.percentile(portfolio_stress['final_returns'], 75)),
+                'p90': float(np.percentile(portfolio_stress['final_returns'], 90)),
+                'p95': float(np.percentile(portfolio_stress['final_returns'], 95)),
+                'p99': float(np.percentile(portfolio_stress['final_returns'], 99))
+            }
+        }
+    }
+
+    # Compile final results
+    results = {
+        'metadata': {
+            'generated_at': datetime.now().isoformat(),
+            'historical_horizon_years': years_history,
+            'forward_looking_horizon_days': stress_config.duration_days,
+            'tickers_requested': tickers,
+            'tickers_used': list(returns.columns)
+        },
+        'optimal_weights': opt_result['weights'],
+        'optimization_results': {
+            'expected_annual_return': opt_result['expected_return'],
+            'annual_volatility': opt_result['volatility'],
+            'sharpe_ratio': opt_result['sharpe_ratio'],
+            'optimization_success': opt_result['optimization_success']
+        },
+        'backward_looking_backtest': {
+            'metrics': backtest_metrics,
+            'returns': backtest_returns_data
+        },
+        'forward_looking_stress_simulation': {
+            'scenario_config': {
+                'name': stress_config.name,
+                'duration_days': stress_config.duration_days,
+                'affected_assets': stress_config.affected_assets,
+                'expected_drop_pct': stress_config.expected_drop_pct,
+                'drop_std_pct': stress_config.drop_std_pct,
+                'volatility_increase_pct': stress_config.volatility_increase_pct,
+                'n_simulations': stress_config.n_simulations
+            },
+            'statistics': stress_summary['return_statistics'],
+            'simulation_returns': stress_returns_data
+        }
+    }
+
+    # Save to JSON
+    print(f"\nSaving results to {output_file}...")
+    with open(output_file, 'w') as f:
+        json.dump(results, f, indent=2)
+
+    print(f"\n{'=' * 60}")
+    print("COMPLETED SUCCESSFULLY")
+    print(f"Results saved to: {output_file}")
+    print(f"{'=' * 60}")
+
+    return results
+
+
+def main():
+    """Main entry point."""
+    # Define universe of assets
+    tickers = [
+        # Thai Export
+        'DELTA.BK', 'HANA.BK', 'STA.BK', 'IVL.BK', 'PTTGC.BK',
+        # Thai Domestic
+        'CPALL.BK', 'AOT.BK', 'BDMS.BK', 'SCB.BK', 'CPN.BK', 'MINT.BK',
+        # Global
+        'WDC', 'THD',
+        # Fixed Income
+        'LEMB', 'VWOB', 'EMLC',
+        # FX
+        'THB=X'
+    ]
+
+    # Configure stress scenario (customizable)
+    stress_config = StressScenarioConfig(
+        name="Trump Tariffs Stress Scenario",
+        duration_days=252,  # 1 year forward looking
+        affected_assets=[
+            # Thai-related assets that would be affected by tariffs
+            'DELTA.BK', 'HANA.BK', 'STA.BK', 'IVL.BK', 'PTTGC.BK',
+            'CPALL.BK', 'AOT.BK', 'BDMS.BK', 'SCB.BK', 'CPN.BK', 'MINT.BK',
+            'THD', 'THB=X'
+        ],
+        expected_drop_pct=0.10,  # 10% drop
+        drop_std_pct=0.02,  # ±2% standard deviation
+        volatility_increase_pct=0.10,  # 10% volatility increase
+        n_simulations=1000,
+        random_seed=42  # For reproducibility
+    )
+
+    # Run the pipeline
+    results = run_portfolio_optimization(
+        tickers=tickers,
+        years_history=10,
+        stress_config=stress_config,
+        output_file="portfolio_results.json"
+    )
+
+    return results
+
+
+if __name__ == "__main__":
+    main()
